@@ -107,7 +107,7 @@ namespace SaigonBite.Controllers
         // 5. CALCULATE VOUCHER
         // ==========================================
 
-                private async Task CalculateVoucherAsync(
+        private async Task CalculateVoucherAsync(
             PlaceOrderRequest request)
         {
             request.VoucherDiscount = 0;
@@ -180,7 +180,7 @@ namespace SaigonBite.Controllers
 
                 QuietKitchenDiscount = 0,
 
-                DeliveryFee = 15000,
+                DeliveryFee = 0,
 
                 RushHourSurcharge = 0,
 
@@ -248,12 +248,12 @@ namespace SaigonBite.Controllers
 
             // Validate delivery distance
 
-            if (request.DistanceKm <= 0 ||
+            if (request.DistanceKm < 0.1m ||
                 request.DistanceKm > 8)
             {
                 ModelState.AddModelError(
                     "DistanceKm",
-                    "Khoảng cách giao hàng phải lớn hơn 0 và không quá 8 km.");
+                    "Khoảng cách giao hàng phải từ 0.1 km đến không quá 8 km.");
             }
 
             // Validate payment method - BR13
@@ -269,6 +269,12 @@ namespace SaigonBite.Controllers
             {
                 return View("IndexOrder", request);
             }
+
+            // Calculate delivery fee based on distance
+            var pricingService = new PricingService();
+
+            request.DeliveryFee =
+                pricingService.CalculateDeliveryFee(request.DistanceKm);
 
             // Calculate voucher discount
 
@@ -588,11 +594,18 @@ namespace SaigonBite.Controllers
 
             try
             {
+                var order = await _orderService.GetOrderAsync(id);
+
+                if (order == null)
+                {
+                    return NotFound();
+                }
+
                 await _orderService.EditOrderAsync(
                     id,
                     items,
+                    order.DistanceKm,
                     0,
-                    15000,
                     0,
                     0);
 
