@@ -267,6 +267,10 @@ namespace SaigonBite.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
 
+                    b.Property<decimal>("DistanceKm")
+                        .HasPrecision(4, 2)
+                        .HasColumnType("decimal(4,2)");
+
                     b.Property<decimal>("FinalTotal")
                         .HasPrecision(18, 2)
                         .HasColumnType("decimal(18,2)");

@@ -37,11 +37,13 @@ namespace SaigonBite.Services
             IPaymentStrategy paymentStrategy)
         {
             // Kiểm tra khoảng cách giao hàng
-            if (distanceKm > 8)
+            if (distanceKm < 0.1m || distanceKm > 8m)
             {
                 throw new InvalidOperationException(
-                    "Delivery distance must not exceed 8 km.");
+                    "Delivery distance must be between 0.1 km and 8 km.");
             }
+
+            order.DistanceKm = distanceKm;
 
             // Kiểm tra Hub
             var hub = await _orderRepository.GetHubByIdAsync(order.HubId);
@@ -182,8 +184,8 @@ namespace SaigonBite.Services
         public async Task<Order> EditOrderAsync(
             int orderId,
             List<OrderItem> updatedItems,
+            decimal distanceKm,
             decimal quietKitchenDiscount,
-            decimal deliveryFee,
             decimal rushHourSurcharge,
             decimal heavyRainSurcharge)
         {
@@ -256,6 +258,10 @@ namespace SaigonBite.Services
                         voucher.CalculateDiscount(subtotal);
                 }
             }
+
+            // Tính phí giao hàng theo khoảng cách
+            decimal deliveryFee =
+                _pricingService.CalculateDeliveryFee(distanceKm);
 
             // Tính giá mới
             var pricing = _pricingService.Calculate(

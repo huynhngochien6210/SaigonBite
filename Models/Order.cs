@@ -14,6 +14,9 @@ namespace SaigonBite.Models
         [MaxLength(255)]
         public string DeliveryAddress { get; set; } = string.Empty;
 
+        [Range(0.1, 8)]
+        public decimal DistanceKm { get; set; }
+
         public decimal FinalTotal { get; set; }
 
 

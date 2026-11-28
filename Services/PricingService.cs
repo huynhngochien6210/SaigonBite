@@ -46,5 +46,24 @@
                 FinalTotal = finalTotal
             };
         }
+
+        public decimal CalculateDeliveryFee(decimal distanceKm)
+        {
+            if (distanceKm < 0.1m)
+            {
+                throw new InvalidOperationException(
+                    "Khoảng cách giao hàng tối thiểu là 0.1 km.");
+            }
+
+            if (distanceKm > 8m)
+            {
+                throw new InvalidOperationException(
+                    "Khoảng cách giao hàng không được vượt quá 8 km.");
+            }
+
+            decimal units = Math.Ceiling(distanceKm / 0.1m);
+
+            return units * 1000m;
+        }
     }
 }

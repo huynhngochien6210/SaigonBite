@@ -82,6 +82,10 @@ namespace SaigonBite.Data
                 .Property(v => v.MinSubtotal)
                 .HasPrecision(18, 2);
 
+            modelBuilder.Entity<Order>()
+                .Property(o => o.DistanceKm)
+                .HasPrecision(4, 2);
+
             // Customer 1 --- 0..* Order
             modelBuilder.Entity<Order>()
                 .HasOne(o => o.Customer)
