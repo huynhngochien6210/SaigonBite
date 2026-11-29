@@ -323,15 +323,10 @@ app.UseAuthorization();
 // 9. ROUTING
 // ==========================================
 
-app.MapGet("/", (HttpContext context) =>
+app.MapGet("/", () =>
 {
-    if (context.User.Identity?.IsAuthenticated == true)
-    {
-        return Results.Redirect("/Home/Index");
-    }
-
-    return Results.Redirect("/Account/Login");
-});
+    return Results.Redirect("/Home/Portal");
+}).AllowAnonymous();
 
 app.MapControllerRoute(
     name: "default",
