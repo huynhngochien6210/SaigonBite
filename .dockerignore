@@ -1,0 +1,17 @@
+.git
+.github
+.vs
+.vscode
+**/bin
+**/obj
+**/*.zip
+**/*.bak
+**/*.pfx
+**/.env
+**/.env.*
+**/secrets.json
+**/appsettings.Development.json
+**/appsettings.Production.json
+**/web.config
+Fix_Reactivation.txt
+SMS_Deployment_Source.txt
