@@ -109,8 +109,15 @@ public class AccountController : Controller
                 HttpContext.Session.SetString(ReactivationDateKey,
                     inactive.DeactivatedAt.Value.Ticks.ToString(CultureInfo.InvariantCulture));
                 HttpContext.Session.SetString(ReactivationExpiryKey,
-                    DateTime.UtcNow.AddMinutes(15).Ticks.ToString(CultureInfo.InvariantCulture));
-                return RedirectToAction(nameof(ReactivateAccount));
+    DateTime.UtcNow.AddMinutes(15).Ticks.ToString(CultureInfo.InvariantCulture));
+
+// Restore demo SMS ownership after password verification
+if (inactive.AccountType == AccountType.LocalCustomer)
+{
+    _demoSms.Grant(inactive.UserId);
+}
+
+return RedirectToAction(nameof(ReactivateAccount));
             }
 
             // Correct password but unverified account
