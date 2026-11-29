@@ -16,8 +16,8 @@
     }
 
     decimal deliveryFee = subtotal >= 300000
-        ? 0
-        : 15000;
+    ? 0
+    : (decimal)Math.Ceiling(Model.DistanceKm / 0.1m) * 5000m;
 
     decimal rawTotal =
         subtotal
@@ -192,7 +192,7 @@
                                value="COD"
                                checked />
 
-                        <img src="~/image/cod.png"
+                        <img src="~/image/COD.png"
                              alt="COD"
                              class="sb-confirm-payment-logo" />
 
@@ -418,7 +418,7 @@
 
         <input type="hidden"
                asp-for="DeliveryFee"
-               value="15000" />
+               value="@deliveryFee" />
 
         <input type="hidden"
                asp-for="RushHourSurcharge"
@@ -525,10 +525,12 @@
             ) || 0;
 
 
+        let distanceKm = @Model.DistanceKm;
+
         let deliveryFee =
             subtotal >= 300000
                 ? 0
-                : 15000;
+                : Math.ceil(distanceKm / 0.1) * 5000;
 
 
         let rawTotal =
