@@ -7,14 +7,27 @@ namespace SaigonBite.Services
     {
         private readonly GmailOtpDeliveryService _gmailDelivery;
 
+        private readonly GmailApiOtpDeliveryService _gmailApiDelivery;
+
+        private readonly IConfiguration _configuration;
+
         public OtpDeliveryService(
-            GmailOtpDeliveryService gmailDelivery)
+            GmailOtpDeliveryService gmailDelivery,
+            GmailApiOtpDeliveryService gmailApiDelivery,
+            IConfiguration configuration)
         {
             _gmailDelivery = gmailDelivery;
+            _gmailApiDelivery = gmailApiDelivery;
+            _configuration = configuration;
         }
 
+        private IOtpDeliveryService EmailProvider =>
+            _configuration.GetValue<bool>("GmailApi:Enabled")
+                ? _gmailApiDelivery
+                : _gmailDelivery;
+
         public bool IsAvailable =>
-            _gmailDelivery.IsAvailable;
+            EmailProvider.IsAvailable;
 
         public async Task SendAsync(
             int userId,
@@ -32,13 +45,13 @@ namespace SaigonBite.Services
             if (destination.Contains('@') &&
                 MailboxAddress.TryParse(destination, out _))
             {
-                if (!_gmailDelivery.IsAvailable)
+                if (!EmailProvider.IsAvailable)
                 {
                     throw new InvalidOperationException(
                         "Email OTP is not configured.");
                 }
 
-                await _gmailDelivery.SendAsync(
+                await EmailProvider.SendAsync(
                     userId,
                     destination,
                     purpose,

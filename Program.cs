@@ -75,6 +75,8 @@ builder.Services.AddScoped<ConsoleOtpDeliveryService>();
 
 builder.Services.AddScoped<GmailOtpDeliveryService>();
 
+builder.Services.AddScoped<GmailApiOtpDeliveryService>();
+
 builder.Services.AddScoped<
     IOtpDeliveryService,
     OtpDeliveryService>();
