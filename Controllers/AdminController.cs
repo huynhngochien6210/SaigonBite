@@ -1,4 +1,3 @@
-
 using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Authentication;
@@ -12,6 +11,7 @@ using Microsoft.AspNetCore.Http;
 
 namespace SaigonBite.Controllers;
 
+[Authorize(Roles = "Admin")]
 public class AdminController : Controller
 {
     private readonly SaigonBite.Services.IAuthenticationService
@@ -38,6 +38,7 @@ public class AdminController : Controller
     // ==========================================
 
     // Display Admin Login
+    [AllowAnonymous]
     [HttpGet]
     public IActionResult Login()
     {
@@ -45,6 +46,7 @@ public class AdminController : Controller
     }
 
     // Process Admin Login
+    [AllowAnonymous]
     [HttpPost]
     [ValidateAntiForgeryToken]
     public async Task<IActionResult> Login(AdminLoginViewModel model)
@@ -104,8 +106,8 @@ public class AdminController : Controller
 
         HttpContext.Session.Clear();
 
-        // Temporary endpoint for testing
-        return RedirectToAction(nameof(LoginSuccess));
+        // Redirect to Admin Dashboard
+        return RedirectToAction(nameof(Dashboard));
     }
 
     // Temporary endpoint to verify Admin authorization

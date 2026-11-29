@@ -1,4 +1,3 @@
-
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using SaigonBite.Enums;
@@ -31,11 +30,18 @@ public static class AdminSeeder
         string? password =
             configuration["SeedAdmin:Password"];
 
-        // Skip if credentials are not configured
+        bool resetPassword =
+            configuration.GetValue<bool>(
+                "SeedAdmin:ResetPassword");
+
+        // Validate configuration
         if (string.IsNullOrWhiteSpace(username) ||
             string.IsNullOrWhiteSpace(fullName) ||
             string.IsNullOrWhiteSpace(password))
         {
+            Console.WriteLine(
+                "Admin credentials are not configured.");
+
             return;
         }
 
@@ -48,10 +54,14 @@ public static class AdminSeeder
 
         username = username.Trim();
 
-        // Check existing username
+        // Check existing account
         var existingUser = await context.UserAccounts
             .FirstOrDefaultAsync(u =>
                 u.Username == username);
+
+        // ==========================================
+        // 1. EXISTING ADMIN ACCOUNT
+        // ==========================================
 
         if (existingUser != null)
         {
@@ -61,11 +71,35 @@ public static class AdminSeeder
                     "Admin username is already in use.");
             }
 
+            if (!resetPassword)
+            {
+                Console.WriteLine(
+                    "Admin account already exists.");
+
+                return;
+            }
+
+            existingUser.PasswordHash =
+                passwordHasher.HashPassword(
+                    existingUser,
+                    password);
+
+            existingUser.UpdatedAt = DateTime.UtcNow;
+
+            existingUser.SecurityStamp =
+                Guid.NewGuid().ToString("N");
+
+            await context.SaveChangesAsync();
+
             Console.WriteLine(
-                "Admin account already exists.");
+                "Admin password reset successfully.");
 
             return;
         }
+
+        // ==========================================
+        // 2. CREATE NEW ADMIN ACCOUNT
+        // ==========================================
 
         var admin = new UserAccount
         {
@@ -79,7 +113,9 @@ public static class AdminSeeder
         };
 
         admin.PasswordHash =
-            passwordHasher.HashPassword(admin, password);
+            passwordHasher.HashPassword(
+                admin,
+                password);
 
         context.UserAccounts.Add(admin);
 
