@@ -1,3 +1,4 @@
+
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using SaigonBite.Enums;
@@ -16,10 +17,15 @@ namespace SaigonBite.Models
         [MaxLength(255)]
         public string CodeHash { get; set; } = string.Empty;
 
+        // Twilio SMS Verification
+        [MaxLength(34)]
+        public string? TwilioVerificationSid { get; set; }
+
         public VerificationPurpose Purpose { get; set; }
             = VerificationPurpose.Registration;
 
-        public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
+        public DateTime CreatedAt { get; set; }
+            = DateTime.UtcNow;
 
         public DateTime ExpiresAt { get; set; }
 

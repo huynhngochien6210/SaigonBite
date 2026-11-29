@@ -260,6 +260,10 @@ namespace SaigonBite.Data
 
                 entity.HasKey(x => x.VerificationId);
 
+                entity.Property(x => x.TwilioVerificationSid)
+                    .HasMaxLength(34)
+                    .IsRequired(false);
+
                 entity.HasOne(x => x.UserAccount)
                     .WithMany(x => x.VerificationCodes)
                     .HasForeignKey(x => x.UserId)
@@ -307,6 +311,10 @@ namespace SaigonBite.Data
 
                 entity.HasKey(x => x.ResetId);
 
+                entity.Property(x => x.TwilioVerificationSid)
+                    .HasMaxLength(34)
+                    .IsRequired(false);
+                    
                 entity.HasOne(x => x.UserAccount)
                     .WithMany(x => x.PasswordResets)
                     .HasForeignKey(x => x.UserId)

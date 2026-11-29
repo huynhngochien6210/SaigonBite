@@ -34,7 +34,9 @@ builder.Services.AddDbContext<ApplicationDbContext>(options =>
 
 // UC-D: Order
 
-builder.Services.AddScoped<IOrderRepository, OrderRepository>();
+builder.Services.AddScoped<
+    IOrderRepository,
+    OrderRepository>();
 
 builder.Services.AddScoped<PricingService>();
 
@@ -50,20 +52,51 @@ builder.Services.AddScoped<
     ICustomerAccountService,
     CustomerAccountService>();
 
+// ==========================================
 // UC-E: OTP Delivery
+// ==========================================
+
+builder.Services.AddScoped<ConsoleOtpDeliveryService>();
+
+builder.Services.AddScoped<GmailOtpDeliveryService>();
 
 builder.Services.AddScoped<
     IOtpDeliveryService,
-    ConsoleOtpDeliveryService>();
+    OtpDeliveryService>();
 
+// ==========================================
+// UC-E: SMS OTP Provider
+// ==========================================
 
-// UC-E: OTP Delivery
+builder.Services.AddMemoryCache();
 
-builder.Services.AddScoped<
-    IOtpDeliveryService,
-    ConsoleOtpDeliveryService>();
+builder.Services.AddHttpContextAccessor();
 
-// UC-E: Account
+builder.Services.AddDataProtection();
+
+builder.Services.AddScoped<DemoSmsInbox>();
+
+if (builder.Configuration.GetValue<bool>(
+        "SmsOtp:SimulationEnabled") &&
+    builder.Configuration.GetValue<bool>(
+        "SmsOtp:DemoOnly"))
+{
+    builder.Services.AddScoped<
+        ITwilioVerifyService,
+        SimulatedSmsVerifyService>();
+}
+else
+{
+    builder.Services.AddScoped<
+        ITwilioVerifyService,
+        TwilioVerifyService>();
+}
+
+builder.Services.AddScoped<SmsOtpGuard>();
+
+// ==========================================
+// UC-E: Account Management
+// ==========================================
 
 builder.Services.AddScoped<
     IAccountService,
@@ -74,20 +107,16 @@ builder.Services.AddScoped<
     VerificationService>();
 
 builder.Services.AddScoped<
+    IPasswordResetService,
+    PasswordResetService>();
+
+builder.Services.AddScoped<
     IAccountReactivationService,
     AccountReactivationService>();
 
 builder.Services.AddScoped<
-    IPasswordResetService,
-    PasswordResetService>();
-
-// UC-E: Authentication
-
-builder.Services.AddScoped<
     SaigonBite.Services.IAuthenticationService,
     SaigonBite.Services.AuthenticationService>();
-
-// UC-E: Password Hashing
 
 builder.Services.AddScoped<
     IPasswordHasher<UserAccount>,
@@ -116,19 +145,20 @@ builder.Services.AddSession(options =>
 });
 
 // ==========================================
-// 5. COOKIE AUTHENTICATION
+// 5. AUTHENTICATION
 // ==========================================
 
 builder.Services
     .AddAuthentication(
         CookieAuthenticationDefaults.AuthenticationScheme)
+
     .AddCookie(options =>
     {
+        options.Cookie.Name = "SaigonBite.Auth";
+
         options.LoginPath = "/Account/Login";
 
         options.AccessDeniedPath = "/Account/Login";
-
-        options.Cookie.Name = "SaigonBite.Auth";
 
         options.Cookie.HttpOnly = true;
 
@@ -143,116 +173,67 @@ builder.Services
 
         options.SlidingExpiration = true;
 
-        // ==========================================
-        // COOKIE VALIDATION - USE CASE E
-        // ==========================================
+        // Validate customer account on each request
 
-        options.Events.OnValidatePrincipal =
-            async context =>
+        options.Events.OnValidatePrincipal = async context =>
         {
             var principal = context.Principal;
 
             if (principal == null)
-            {
-                context.RejectPrincipal();
-
-                await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults
-                        .AuthenticationScheme);
-
                 return;
-            }
-
-            // Only validate Customer accounts.
-            // Do not interfere with other team roles.
 
             if (!principal.IsInRole("Customer"))
-            {
                 return;
-            }
 
-            // Retrieve UserId.
+            var userIdValue = principal.FindFirstValue(
+                ClaimTypes.NameIdentifier);
 
-            string? userIdClaim = principal
-                .FindFirst(ClaimTypes.NameIdentifier)
-                ?.Value;
+            var securityStamp = principal.FindFirstValue(
+                AuthClaimTypes.SecurityStamp);
 
-            // Retrieve Security Stamp.
-
-            string? securityStamp = principal
-                .FindFirst(AuthClaimTypes.SecurityStamp)
-                ?.Value;
-
-            // Validate authentication claims.
-
-            if (!int.TryParse(userIdClaim, out int userId)
-                || userId <= 0
-                || string.IsNullOrWhiteSpace(securityStamp))
+            if (!int.TryParse(userIdValue, out int userId) ||
+                userId <= 0 ||
+                string.IsNullOrWhiteSpace(securityStamp))
             {
                 context.RejectPrincipal();
 
                 await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults
-                        .AuthenticationScheme);
+                    CookieAuthenticationDefaults.AuthenticationScheme);
 
                 context.HttpContext.Session.Clear();
 
                 return;
             }
 
-            // Resolve database context.
-
-            var dbContext = context.HttpContext
-                .RequestServices
+            var db = context.HttpContext.RequestServices
                 .GetRequiredService<ApplicationDbContext>();
 
-            // Retrieve current account state.
-
-            var account = await dbContext.UserAccounts
+            var user = await db.UserAccounts
                 .AsNoTracking()
-                .Where(u =>
-                    u.UserId == userId &&
-                    u.Role == UserRole.Customer &&
-                    u.IsActive &&
-                    u.IsVerified)
-                .Select(u => new
-                {
-                    u.SecurityStamp
-                })
-                .SingleOrDefaultAsync(
-                    context.HttpContext.RequestAborted);
+                .FirstOrDefaultAsync(u =>
+                    u.UserId == userId);
 
-            // Validate current account and Security Stamp.
-
-            bool isValidAccount =
-                account != null &&
-                !string.IsNullOrWhiteSpace(
-                    account.SecurityStamp) &&
-                string.Equals(
-                    account.SecurityStamp,
-                    securityStamp,
-                    StringComparison.Ordinal);
-
-            // Reject outdated or invalid cookies.
-
-            if (!isValidAccount)
+            if (user == null ||
+                user.Role != UserRole.Customer ||
+                !user.IsActive ||
+                !user.IsVerified ||
+                user.SecurityStamp != securityStamp)
             {
                 context.RejectPrincipal();
 
                 await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults
-                        .AuthenticationScheme);
+                    CookieAuthenticationDefaults.AuthenticationScheme);
 
                 context.HttpContext.Session.Clear();
             }
         };
     });
 
-builder.Services.AddAuthorization();
+// ==========================================
+// 6. AUTHORIZATION
+// ==========================================
 
-// ==========================================
-// 6. BUILD APPLICATION
-// ==========================================
+builder.Services.AddAuthorization();
 
 var app = builder.Build();
 

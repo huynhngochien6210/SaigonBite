@@ -18,6 +18,9 @@ public class AccountController : Controller
     // 1. DEPENDENCY INJECTION
     // ==========================================
     private readonly IAccountReactivationService _reactivationService;
+
+    private readonly DemoSmsInbox _demoSms;
+
     private const string ReactivationUserKey = "ReactivationUserId";
     private const string ReactivationDateKey = "ReactivationDate";
     private const string ReactivationExpiryKey = "ReactivationExpiry";
@@ -47,20 +50,22 @@ public class AccountController : Controller
         "PendingAccountType";
 
     public AccountController(
-        IAccountService accountService,
-        IVerificationService verificationService,
-        SaigonBite.Services.IAuthenticationService authenticationService,
-        IPasswordResetService passwordResetService,
-        IOrderHistoryService orderHistoryService,
-        IAccountReactivationService reactivationService)
-    {
-        _accountService = accountService;
-        _verificationService = verificationService;
-        _authenticationService = authenticationService;
-        _passwordResetService = passwordResetService;
-        _orderHistoryService = orderHistoryService;
-        _reactivationService = reactivationService;
-    }
+    IAccountService accountService,
+    IVerificationService verificationService,
+    SaigonBite.Services.IAuthenticationService authenticationService,
+    IPasswordResetService passwordResetService,
+    IOrderHistoryService orderHistoryService,
+    IAccountReactivationService reactivationService,
+    DemoSmsInbox demoSms)
+{
+    _accountService = accountService;
+    _verificationService = verificationService;
+    _authenticationService = authenticationService;
+    _passwordResetService = passwordResetService;
+    _orderHistoryService = orderHistoryService;
+    _reactivationService = reactivationService;
+    _demoSms = demoSms;
+}
 
 
     // ==========================================
@@ -225,18 +230,43 @@ public class AccountController : Controller
     }
 
     [HttpPost]
-    [AllowAnonymous]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> SendReactivationCode()
+[AllowAnonymous]
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> SendReactivationCode()
+{
+    Console.WriteLine("[REACTIVATION] Request received.");
+
+    if (!TryGetReactivation(out int userId, out DateTime date))
     {
-        if (!TryGetReactivation(out int userId, out DateTime date))
-            return RedirectToAction(nameof(Login));
-        var result = await _reactivationService.SendCodeAsync(userId, date);
-        TempData["ReactivationMessage"] = result.Message;
-        TempData["ReactivationSent"] = result.Success;
-        return RedirectToAction(nameof(VerifyReactivation));
+        Console.WriteLine("[REACTIVATION] Invalid session.");
+
+        return RedirectToAction(nameof(Login));
     }
 
+    Console.WriteLine("[REACTIVATION] Session valid.");
+
+    var result = await _reactivationService
+        .SendCodeAsync(userId, date);
+
+    Console.WriteLine(
+        $"[REACTIVATION] Success: {result.Success}");
+
+    Console.WriteLine(
+        $"[REACTIVATION] Message: {result.Message}");
+
+    TempData["ReactivationMessage"] = result.Message;
+    TempData["ReactivationSent"] = result.Success;
+
+    return RedirectToAction(nameof(VerifyReactivation));
+}
+    [HttpPost]
+    [AllowAnonymous]
+    [ValidateAntiForgeryToken]
+    public Task<IActionResult> ResendReactivationCode()
+    {
+        return SendReactivationCode();
+    }
+    
     [HttpGet]
     [AllowAnonymous]
     public IActionResult VerifyReactivation()
@@ -296,42 +326,46 @@ public class AccountController : Controller
     }
 
     [HttpPost]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> RegisterLocal(
-        RegisterLocalViewModel model)
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> RegisterLocal(
+    RegisterLocalViewModel model)
+{
+    ClearReactivationSession();
+
+    ViewData["AccountType"] = "local";
+
+    if (!ModelState.IsValid)
     {
-        ClearReactivationSession();
-        ViewData["AccountType"] = "local";
-
-        if (!ModelState.IsValid)
-        {
-            return View(model);
-        }
-
-        var result = await _accountService
-            .RegisterLocalAsync(model);
-
-        if (!result.Success)
-        {
-            ModelState.AddModelError(
-                string.Empty,
-                result.Message);
-
-            return View(model);
-        }
-
-        HttpContext.Session.SetInt32(
-            PendingUserIdKey,
-            result.UserId);
-
-        HttpContext.Session.SetString(
-            PendingAccountTypeKey,
-            "local");
-
-        return RedirectToAction(
-            nameof(RegistrationSuccess),
-            new { type = "local" });
+        return View(model);
     }
+
+    var result = await _accountService
+        .RegisterLocalAsync(model);
+
+    if (!result.Success)
+    {
+        ModelState.AddModelError(
+            string.Empty,
+            result.Message);
+
+        return View(model);
+    }
+
+    // Grant ownership to the newly registered demo account
+    _demoSms.Grant(result.UserId);
+
+    HttpContext.Session.SetInt32(
+        PendingUserIdKey,
+        result.UserId);
+
+    HttpContext.Session.SetString(
+        PendingAccountTypeKey,
+        "local");
+
+    return RedirectToAction(
+        nameof(RegistrationSuccess),
+        new { type = "local" });
+}
 
 
     // ==========================================
@@ -465,30 +499,42 @@ public class AccountController : Controller
     // ==========================================
 
     [HttpPost]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> SendVerificationCode()
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> SendVerificationCode()
+{
+    int? userId = HttpContext.Session
+        .GetInt32(PendingUserIdKey);
+
+    if (userId == null)
     {
-        int? userId = HttpContext.Session
-            .GetInt32(PendingUserIdKey);
-
-        if (userId == null)
+        return Unauthorized(new
         {
-            return Unauthorized(new
-            {
-                success = false,
-                message = "Verification session has expired."
-            });
-        }
-
-        var result = await _verificationService
-            .SendCodeAsync(userId.Value);
-
-        return Json(new
-        {
-            success = result.Success,
-            message = result.Message
+            success = false,
+            message = "Verification session has expired."
         });
     }
+
+    if (_demoSms.IsEnabled &&
+        HttpContext.Session.GetString(
+            PendingAccountTypeKey) == "local" &&
+        !_demoSms.Owns(userId.Value))
+    {
+        return Json(new
+        {
+            success = false,
+            message = "Please use the browser where you registered this demo account."
+        });
+    }
+
+    var result = await _verificationService
+        .SendCodeAsync(userId.Value);
+
+    return Json(new
+    {
+        success = result.Success,
+        message = result.Message
+    });
+}
 
 
     // ==========================================
@@ -559,47 +605,51 @@ public class AccountController : Controller
     // ==========================================
 
     [HttpPost]
-    [AllowAnonymous]
-    [ValidateAntiForgeryToken]
-    public async Task<IActionResult> ForgotPassword(
-        ForgotPasswordViewModel model)
+[AllowAnonymous]
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> ForgotPassword(
+    ForgotPasswordViewModel model)
+{
+    ClearReactivationSession();
+
+    ClearPasswordResetSession();
+
+    if (!ModelState.IsValid)
     {
-        ClearReactivationSession();
-        ClearPasswordResetSession();
-
-        if (!ModelState.IsValid)
-        {
-            return View(model);
-        }
-
-        var result = await _passwordResetService
-            .RequestResetAsync(model);
-
-        if (!result.Success)
-        {
-            ModelState.AddModelError(
-                string.Empty,
-                result.Message);
-
-            return View(model);
-        }
-
-        // Store recovery method in session
-        HttpContext.Session.SetString(
-            ResetAccountTypeKey,
-            model.RecoveryMethod);
-
-        // Store account ID only when eligible
-        if (result.UserId.HasValue)
-        {
-            HttpContext.Session.SetInt32(
-                ResetUserIdKey,
-                result.UserId.Value);
-        }
-
-        return RedirectToAction(
-            nameof(VerifyResetCode));
+        return View(model);
     }
+
+    var result = await _passwordResetService
+        .RequestResetAsync(model);
+
+    if (!result.Success)
+    {
+        ModelState.AddModelError(
+            string.Empty,
+            result.Message);
+
+        return View(model);
+    }
+
+    HttpContext.Session.SetString(
+        ResetAccountTypeKey,
+        model.RecoveryMethod);
+
+    if (result.UserId.HasValue &&
+        (
+            !_demoSms.IsEnabled ||
+            model.RecoveryMethod != "local" ||
+            _demoSms.Owns(result.UserId.Value)
+        ))
+    {
+        HttpContext.Session.SetInt32(
+            ResetUserIdKey,
+            result.UserId.Value);
+    }
+
+    return RedirectToAction(
+        nameof(VerifyResetCode));
+}
 
 
     // ==========================================

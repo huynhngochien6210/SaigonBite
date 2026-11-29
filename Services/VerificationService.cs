@@ -13,6 +13,10 @@ public class VerificationService : IVerificationService
 {
     private readonly ApplicationDbContext _context;
     private readonly IOtpDeliveryService _otpDelivery;
+    private readonly ITwilioVerifyService _twilioVerify;
+
+    private readonly SmsOtpGuard _smsOtpGuard;
+
     private readonly byte[] _secretKey;
 
     private const int ExpirationMinutes = 5;
@@ -20,68 +24,308 @@ public class VerificationService : IVerificationService
     private const int ResendSeconds = 60;
 
     public VerificationService(
-        ApplicationDbContext context,
-        IConfiguration configuration,
-        IOtpDeliveryService otpDelivery)
+    ApplicationDbContext context,
+    IConfiguration configuration,
+    IOtpDeliveryService otpDelivery,
+    ITwilioVerifyService twilioVerify,
+    SmsOtpGuard smsOtpGuard)
+{
+    _context = context;
+    _otpDelivery = otpDelivery;
+    _twilioVerify = twilioVerify;
+    _smsOtpGuard = smsOtpGuard;
+
+    string secretKey =
+        configuration["Otp:SecretKey"]
+        ?? throw new InvalidOperationException(
+            "OTP secret key is not configured.");
+
+    _secretKey = Convert.FromBase64String(secretKey);
+
+    if (_secretKey.Length < 32)
     {
-        _context = context;
-        _otpDelivery = otpDelivery;
-
-        string secretKey =
-            configuration["Otp:SecretKey"]
-            ?? throw new InvalidOperationException(
-                "OTP secret key is not configured.");
-
-        _secretKey = Convert.FromBase64String(secretKey);
-
-        if (_secretKey.Length < 32)
-        {
-            throw new InvalidOperationException(
-                "OTP secret key must contain at least 32 bytes.");
-        }
+        throw new InvalidOperationException(
+            "OTP secret key must contain at least 32 bytes.");
     }
+}
 
     // ==========================================
     // 1. GENERATE AND SEND REGISTRATION OTP
     // ==========================================
 
-    public async Task<(bool Success, string Message)>
-        SendCodeAsync(int userId)
+    
+public async Task<(bool Success, string Message)>
+    SendCodeAsync(int userId)
+{
+    await using var transaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+    var user = await _context.UserAccounts
+        .Include(u => u.LocalCustomer)
+        .Include(u => u.ForeignTourist)
+        .FirstOrDefaultAsync(u => u.UserId == userId);
+
+    if (user == null ||
+        !user.IsActive ||
+        user.Role != UserRole.Customer)
     {
-        // Only allow simulated delivery in Development
-        if (!_otpDelivery.IsAvailable)
+        return (false, "Invalid account.");
+    }
+
+    if (user.IsVerified)
+    {
+        return (false, "This account is already verified.");
+    }
+
+    bool isLocal =
+        user.AccountType == AccountType.LocalCustomer;
+
+    if (isLocal)
+    {
+        if (!_twilioVerify.IsAvailable)
         {
             return (false,
-                "OTP delivery is not configured.");
+                "SMS verification is not configured.");
         }
 
-        await using var transaction =
-            await _context.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
-
-        var user = await _context.UserAccounts
-            .Include(u => u.LocalCustomer)
-            .Include(u => u.ForeignTourist)
-            .FirstOrDefaultAsync(u => u.UserId == userId);
-
-        // Validate account
-        if (user == null ||
-            !user.IsActive ||
-            user.Role != UserRole.Customer)
-        {
-            return (false, "Invalid account.");
-        }
-
-        if (user.IsVerified)
+        if (!await _smsOtpGuard.CanSendAsync(
+            userId, "Registration"))
         {
             return (false,
-                "This account is already verified.");
+                "Please wait before requesting another verification.");
+        }
+    }
+    else if (
+        user.AccountType != AccountType.ForeignTourist ||
+        !_otpDelivery.IsAvailable)
+    {
+        return (false,
+            "Email verification is unavailable.");
+    }
+
+    string destination = isLocal
+        ? user.LocalCustomer?.PhoneNumber ?? ""
+        : user.ForeignTourist?.Email ?? "";
+
+    if (string.IsNullOrWhiteSpace(destination))
+    {
+        return (false, "Invalid OTP destination.");
+    }
+
+    DateTime now = DateTime.UtcNow;
+
+    var latestCode = await _context.VerificationCodes
+        .Where(v =>
+            v.UserId == userId &&
+            v.Purpose == VerificationPurpose.Registration)
+        .OrderByDescending(v => v.CreatedAt)
+        .ThenByDescending(v => v.VerificationId)
+        .FirstOrDefaultAsync();
+
+    if (latestCode != null &&
+        now < latestCode.CreatedAt.AddSeconds(ResendSeconds))
+    {
+        return (false,
+            "Please wait 60 seconds before requesting another code.");
+    }
+
+    int recentRequests =
+        await _context.VerificationCodes.CountAsync(v =>
+            v.UserId == userId &&
+            v.Purpose == VerificationPurpose.Registration &&
+            v.CreatedAt >= now.AddHours(-1));
+
+    if (recentRequests >= 5)
+    {
+        return (false,
+            "Too many verification requests. Please try again later.");
+    }
+
+    var oldCodes = await _context.VerificationCodes
+        .Where(v =>
+            v.UserId == userId &&
+            v.Purpose == VerificationPurpose.Registration &&
+            !v.IsUsed)
+        .ToListAsync();
+
+    foreach (var oldCode in oldCodes)
+    {
+        oldCode.IsUsed = true;
+    }
+
+    string otp = isLocal
+        ? string.Empty
+        : RandomNumberGenerator
+            .GetInt32(0, 1000000)
+            .ToString("D6");
+
+    var verificationCode = new VerificationCode
+    {
+        UserId = userId,
+        Purpose = VerificationPurpose.Registration,
+
+        CodeHash = isLocal
+            ? "TWILIO_PENDING"
+            : HashCode(userId, otp),
+
+        TwilioVerificationSid = null,
+        CreatedAt = now,
+        ExpiresAt = now.AddMinutes(ExpirationMinutes),
+
+        // Not usable until delivery succeeds
+        IsUsed = true,
+
+        FailedAttempts = 0
+    };
+
+    _context.VerificationCodes.Add(verificationCode);
+
+    await _context.SaveChangesAsync();
+    await transaction.CommitAsync();
+
+    int verificationId =
+        verificationCode.VerificationId;
+
+    string? twilioSid = null;
+
+    try
+    {
+        if (isLocal)
+        {
+            twilioSid =
+                await _twilioVerify.SendCodeAsync(destination);
+        }
+        else
+        {
+            await _otpDelivery.SendAsync(
+                userId,
+                destination,
+                "Registration",
+                otp);
+        }
+    }
+    catch (Exception)
+    {
+        return (false,
+            "Unable to send verification code. Please try again later.");
+    }
+
+    _context.ChangeTracker.Clear();
+
+    await using var finalizeTransaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+    var currentUser = await _context.UserAccounts
+        .Include(u => u.LocalCustomer)
+        .Include(u => u.ForeignTourist)
+        .FirstOrDefaultAsync(u => u.UserId == userId);
+
+    var currentCode = await _context.VerificationCodes
+        .Where(v =>
+            v.UserId == userId &&
+            v.Purpose == VerificationPurpose.Registration)
+        .OrderByDescending(v => v.CreatedAt)
+        .ThenByDescending(v => v.VerificationId)
+        .FirstOrDefaultAsync();
+
+    if (currentUser == null ||
+        !currentUser.IsActive ||
+        currentUser.IsVerified ||
+        currentUser.Role != UserRole.Customer ||
+        currentUser.AccountType != user.AccountType ||
+        currentCode == null ||
+        currentCode.VerificationId != verificationId ||
+        currentCode.ExpiresAt <= DateTime.UtcNow)
+    {
+        return (false,
+            "Verification request is no longer valid.");
+    }
+
+    string currentDestination = isLocal
+        ? currentUser.LocalCustomer?.PhoneNumber ?? ""
+        : currentUser.ForeignTourist?.Email ?? "";
+
+    if (currentDestination != destination)
+    {
+        return (false, "Verification destination has changed.");
+    }
+
+    if (isLocal)
+    {
+        if (string.IsNullOrWhiteSpace(twilioSid))
+        {
+            return (false, "Invalid SMS verification request.");
         }
 
-        DateTime now = DateTime.UtcNow;
+        bool usedForOtherPurpose =
+            await _context.VerificationCodes.AnyAsync(v =>
+                v.TwilioVerificationSid == twilioSid &&
+                (v.UserId != userId ||
+                 v.Purpose != VerificationPurpose.Registration))
+            ||
+            await _context.PasswordResets.AnyAsync(r =>
+                r.TwilioVerificationSid == twilioSid);
 
-        // Check latest registration OTP
-        var latestCode = await _context.VerificationCodes
+        if (usedForOtherPurpose)
+        {
+            return (false,
+                "Please wait before requesting another verification.");
+        }
+
+        currentCode.TwilioVerificationSid = twilioSid;
+        currentCode.CodeHash = "TWILIO";
+    }
+
+    currentCode.IsUsed = false;
+
+    await _context.SaveChangesAsync();
+    await finalizeTransaction.CommitAsync();
+
+    return (true,
+        "Verification code sent successfully.");
+}
+
+
+    // ==========================================
+    // 2. VERIFY REGISTRATION OTP
+    // ==========================================
+
+    
+public async Task<(bool Success, string Message)>
+    VerifyCodeAsync(int userId, string code)
+{
+    if (string.IsNullOrEmpty(code) ||
+        !Regex.IsMatch(code, @"\A[0-9]{6}\z"))
+    {
+        return (false,
+            "Please enter a valid 6-digit code.");
+    }
+
+    await using var transaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+    var user = await _context.UserAccounts
+        .Include(u => u.LocalCustomer)
+        .FirstOrDefaultAsync(u => u.UserId == userId);
+
+    if (user == null ||
+        !user.IsActive ||
+        user.Role != UserRole.Customer)
+    {
+        return (false, "Invalid account.");
+    }
+
+    if (user.IsVerified)
+    {
+        return (false,
+            "This account is already verified.");
+    }
+
+    var verificationCode =
+        await _context.VerificationCodes
             .Where(v =>
                 v.UserId == userId &&
                 v.Purpose == VerificationPurpose.Registration)
@@ -89,168 +333,50 @@ public class VerificationService : IVerificationService
             .ThenByDescending(v => v.VerificationId)
             .FirstOrDefaultAsync();
 
-        // Prevent frequent resend
-        if (latestCode != null &&
-            now < latestCode.CreatedAt.AddSeconds(ResendSeconds))
-        {
-            return (false,
-                "Please wait 60 seconds before requesting another code.");
-        }
-
-        // Limit registration OTP requests to 5 per hour
-        int recentRequests = await _context.VerificationCodes
-            .CountAsync(v =>
-                v.UserId == userId &&
-                v.Purpose == VerificationPurpose.Registration &&
-                v.CreatedAt >= now.AddHours(-1));
-
-        if (recentRequests >= 5)
-        {
-            return (false,
-                "Too many verification requests. Please try again later.");
-        }
-
-        // Invalidate previous registration OTPs
-        var oldCodes = await _context.VerificationCodes
-            .Where(v =>
-                v.UserId == userId &&
-                v.Purpose == VerificationPurpose.Registration &&
-                !v.IsUsed)
-            .ToListAsync();
-
-        foreach (var oldCode in oldCodes)
-        {
-            oldCode.IsUsed = true;
-        }
-
-        // Generate secure 6-digit OTP
-        string otp = RandomNumberGenerator
-            .GetInt32(0, 1000000)
-            .ToString("D6");
-
-        // Create registration verification record
-        var verificationCode = new VerificationCode
-        {
-            UserId = userId,
-
-            Purpose = VerificationPurpose.Registration,
-
-            CodeHash = HashCode(userId, otp),
-
-            CreatedAt = now,
-
-            ExpiresAt = now.AddMinutes(ExpirationMinutes),
-
-            IsUsed = false,
-
-            FailedAttempts = 0
-        };
-
-        _context.VerificationCodes.Add(verificationCode);
-
-        await _context.SaveChangesAsync();
-
-        await transaction.CommitAsync();
-
-        string destination =
-            user.AccountType == AccountType.LocalCustomer
-                ? user.LocalCustomer?.PhoneNumber ?? ""
-                : user.ForeignTourist?.Email ?? "";
-
-        await _otpDelivery.SendAsync(
-            userId,
-            destination,
-            "Registration",
-            otp);
-
-        return (true,
-            "Verification code generated successfully.");
+    if (verificationCode == null)
+    {
+        return (false,
+            "Verification code was not found.");
     }
 
-    // ==========================================
-    // 2. VERIFY REGISTRATION OTP
-    // ==========================================
-
-    public async Task<(bool Success, string Message)>
-        VerifyCodeAsync(int userId, string code)
+    if (verificationCode.FailedAttempts >= MaxFailedAttempts)
     {
-        // Validate OTP format
-        if (string.IsNullOrEmpty(code) ||
-            !Regex.IsMatch(code, @"\A[0-9]{6}\z"))
+        return (false,
+            "Too many failed attempts. Request a new code.");
+    }
+
+    if (verificationCode.IsUsed)
+    {
+        return (false,
+            "Verification code is no longer valid.");
+    }
+
+    if (verificationCode.ExpiresAt <= DateTime.UtcNow)
+    {
+        return (false,
+            "Verification code has expired.");
+    }
+
+    bool isLocal =
+        user.AccountType == AccountType.LocalCustomer;
+
+    if (!isLocal)
+    {
+        if (user.AccountType != AccountType.ForeignTourist ||
+            verificationCode.TwilioVerificationSid != null)
         {
-            return (false,
-                "Please enter a valid 6-digit code.");
+            return (false, "Invalid verification request.");
         }
 
-        await using var transaction =
-            await _context.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
-
-        var user = await _context.UserAccounts
-            .FirstOrDefaultAsync(u => u.UserId == userId);
-
-        // Validate customer account
-        if (user == null ||
-            !user.IsActive ||
-            user.Role != UserRole.Customer)
-        {
-            return (false, "Invalid account.");
-        }
-
-        if (user.IsVerified)
-        {
-            return (false,
-                "This account is already verified.");
-        }
-
-        // Find latest registration verification code
-        var verificationCode =
-            await _context.VerificationCodes
-                .Where(v =>
-                    v.UserId == userId &&
-                    v.Purpose == VerificationPurpose.Registration)
-                .OrderByDescending(v => v.CreatedAt)
-                .ThenByDescending(v => v.VerificationId)
-                .FirstOrDefaultAsync();
-
-        if (verificationCode == null)
-        {
-            return (false,
-                "Verification code was not found.");
-        }
-
-        // Check failed attempts
-        if (verificationCode.FailedAttempts >= MaxFailedAttempts)
-        {
-            return (false,
-                "Too many failed attempts. Request a new code.");
-        }
-
-        // Check whether OTP has already been used
-        if (verificationCode.IsUsed)
-        {
-            return (false,
-                "Verification code is no longer valid.");
-        }
-
-        // Check expiration
-        if (verificationCode.ExpiresAt <= DateTime.UtcNow)
-        {
-            return (false,
-                "Verification code has expired.");
-        }
-
-        // Compare OTP hashes
         string inputHash = HashCode(userId, code);
 
-        bool isValid =
+        bool valid =
             CryptographicOperations.FixedTimeEquals(
                 Encoding.UTF8.GetBytes(inputHash),
                 Encoding.UTF8.GetBytes(
                     verificationCode.CodeHash));
 
-        // Incorrect OTP
-        if (!isValid)
+        if (!valid)
         {
             verificationCode.FailedAttempts++;
 
@@ -264,28 +390,128 @@ public class VerificationService : IVerificationService
             }
 
             await _context.SaveChangesAsync();
-
             await transaction.CommitAsync();
 
             return (false,
-                $"Incorrect verification code. " +
-                $"Remaining attempts: {remaining}.");
+                $"Incorrect verification code. Remaining attempts: {remaining}.");
         }
 
-        // Correct OTP
         verificationCode.IsUsed = true;
-
         user.IsVerified = true;
-
         user.UpdatedAt = DateTime.UtcNow;
 
         await _context.SaveChangesAsync();
-
         await transaction.CommitAsync();
 
         return (true,
             "Account verified successfully.");
     }
+
+    // Local Customer: Twilio verification
+    string? sid =
+        verificationCode.TwilioVerificationSid;
+
+    string phone =
+        user.LocalCustomer?.PhoneNumber ?? "";
+
+    if (!_twilioVerify.IsAvailable ||
+        string.IsNullOrWhiteSpace(sid) ||
+        string.IsNullOrWhiteSpace(phone) ||
+        verificationCode.CodeHash != "TWILIO")
+    {
+        return (false,
+            "Please request a new SMS verification code.");
+    }
+
+    int verificationId =
+        verificationCode.VerificationId;
+
+    // Reserve an attempt before calling the provider
+    verificationCode.FailedAttempts++;
+
+    int attempt = verificationCode.FailedAttempts;
+
+    await _context.SaveChangesAsync();
+    await transaction.CommitAsync();
+
+    bool isValid;
+
+    try
+    {
+        isValid = await _twilioVerify.VerifyCodeAsync(
+            phone,
+            sid,
+            code);
+    }
+    catch (Exception)
+    {
+        return (false,
+            "SMS verification is temporarily unavailable.");
+    }
+
+    _context.ChangeTracker.Clear();
+
+    await using var finalizeTransaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+    var currentUser = await _context.UserAccounts
+        .Include(u => u.LocalCustomer)
+        .FirstOrDefaultAsync(u => u.UserId == userId);
+
+    var currentCode = await _context.VerificationCodes
+        .Where(v =>
+            v.UserId == userId &&
+            v.Purpose == VerificationPurpose.Registration)
+        .OrderByDescending(v => v.CreatedAt)
+        .ThenByDescending(v => v.VerificationId)
+        .FirstOrDefaultAsync();
+
+    if (currentUser == null ||
+        !currentUser.IsActive ||
+        currentUser.IsVerified ||
+        currentUser.Role != UserRole.Customer ||
+        currentUser.AccountType != AccountType.LocalCustomer ||
+        currentUser.LocalCustomer?.PhoneNumber != phone ||
+        currentCode == null ||
+        currentCode.VerificationId != verificationId ||
+        currentCode.TwilioVerificationSid != sid ||
+        currentCode.IsUsed ||
+        currentCode.FailedAttempts != attempt ||
+        currentCode.ExpiresAt <= DateTime.UtcNow)
+    {
+        return (false,
+            "Verification request is no longer valid.");
+    }
+
+    if (!isValid)
+    {
+        int remaining =
+            MaxFailedAttempts - currentCode.FailedAttempts;
+
+        if (remaining <= 0)
+        {
+            currentCode.IsUsed = true;
+        }
+
+        await _context.SaveChangesAsync();
+        await finalizeTransaction.CommitAsync();
+
+        return (false,
+            $"Incorrect or expired code. Remaining attempts: {remaining}.");
+    }
+
+    currentCode.IsUsed = true;
+    currentUser.IsVerified = true;
+    currentUser.UpdatedAt = DateTime.UtcNow;
+
+    await _context.SaveChangesAsync();
+    await finalizeTransaction.CommitAsync();
+
+    return (true,
+        "Account verified successfully.");
+}
+
 
     // ==========================================
     // 3. HASH REGISTRATION OTP WITH HMAC-SHA256
