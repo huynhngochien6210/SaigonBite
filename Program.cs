@@ -173,60 +173,61 @@ builder.Services
 
         options.SlidingExpiration = true;
 
-        // Validate customer account on each request
+        Validate customer account on each request
 
-        //options.Events.OnValidatePrincipal = async context =>
-        //{
-        //    var principal = context.Principal;
 
-        //    if (principal == null)
-        //        return;
+       options.Events.OnValidatePrincipal = async context =>
+       {
+           var principal = context.Principal;
 
-        //    if (!principal.IsInRole("Customer"))
-        //        return;
+           if (principal == null)
+               return;
 
-        //    var userIdValue = principal.FindFirstValue(
-        //        ClaimTypes.NameIdentifier);
+           if (!principal.IsInRole("Customer"))
+               return;
 
-        //    var securityStamp = principal.FindFirstValue(
-        //        AuthClaimTypes.SecurityStamp);
+           var userIdValue = principal.FindFirstValue(
+               ClaimTypes.NameIdentifier);
 
-        //    if (!int.TryParse(userIdValue, out int userId) ||
-        //        userId <= 0 ||
-        //        string.IsNullOrWhiteSpace(securityStamp))
-        //    {
-        //        context.RejectPrincipal();
+           var securityStamp = principal.FindFirstValue(
+               AuthClaimTypes.SecurityStamp);
 
-        //        await context.HttpContext.SignOutAsync(
-        //            CookieAuthenticationDefaults.AuthenticationScheme);
+           if (!int.TryParse(userIdValue, out int userId) ||
+               userId <= 0 ||
+               string.IsNullOrWhiteSpace(securityStamp))
+           {
+               context.RejectPrincipal();
 
-        //        context.HttpContext.Session.Clear();
+               await context.HttpContext.SignOutAsync(
+                   CookieAuthenticationDefaults.AuthenticationScheme);
 
-        //        return;
-        //    }
+               context.HttpContext.Session.Clear();
 
-        //    var db = context.HttpContext.RequestServices
-        //        .GetRequiredService<ApplicationDbContext>();
+               return;
+           }
 
-        //    var user = await db.UserAccounts
-        //        .AsNoTracking()
-        //        .FirstOrDefaultAsync(u =>
-        //            u.UserId == userId);
+           var db = context.HttpContext.RequestServices
+               .GetRequiredService<ApplicationDbContext>();
 
-        //    if (user == null ||
-        //        user.Role != UserRole.Customer ||
-        //        !user.IsActive ||
-        //        !user.IsVerified ||
-        //        user.SecurityStamp != securityStamp)
-        //    {
-        //        context.RejectPrincipal();
+           var user = await db.UserAccounts
+               .AsNoTracking()
+               .FirstOrDefaultAsync(u =>
+                   u.UserId == userId);
 
-        //        await context.HttpContext.SignOutAsync(
-        //            CookieAuthenticationDefaults.AuthenticationScheme);
+           if (user == null ||
+               user.Role != UserRole.Customer ||
+               !user.IsActive ||
+               !user.IsVerified ||
+               user.SecurityStamp != securityStamp)
+           {
+               context.RejectPrincipal();
 
-        //        context.HttpContext.Session.Clear();
-        //    }
-        //};
+               await context.HttpContext.SignOutAsync(
+                   CookieAuthenticationDefaults.AuthenticationScheme);
+
+               context.HttpContext.Session.Clear();
+           }
+       };
     });
 
 // ==========================================
