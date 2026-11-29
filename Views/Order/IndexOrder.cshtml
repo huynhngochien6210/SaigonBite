@@ -15,10 +15,6 @@
             50000);
     }
 
-    decimal deliveryFee = subtotal >= 300000
-    ? 0
-    : (decimal)Math.Ceiling(Model.DistanceKm / 0.1m) * 5000m;
-
     decimal rawTotal =
         subtotal
         - voucherDiscount
@@ -358,22 +354,12 @@
 
                     <div>
 
-                        <span>
-                            Phí giao hàng
-                        </span>
-
-                        <strong id="deliveryFee">
-
-                            @if (deliveryFee == 0)
-                            {
-                                <text>Miễn phí</text>
-                            }
-                            else
-                            {
-                                @deliveryFee.ToString("N0") <text>₫</text>
-                            }
-
-                        </strong>
+                        <div>
+                            <span>Phí giao hàng</span>
+                            <strong id="deliveryFee">
+                                Sẽ được tính theo khoảng cách
+                            </strong>
+                        </div>
 
                     </div>
 
@@ -415,10 +401,6 @@
         <input type="hidden"
                asp-for="QuietKitchenDiscount"
                value="0" />
-
-        <input type="hidden"
-               asp-for="DeliveryFee"
-               value="@deliveryFee" />
 
         <input type="hidden"
                asp-for="RushHourSurcharge"
