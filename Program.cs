@@ -254,6 +254,7 @@ builder.Services
                 !user.IsVerified ||
                 user.SecurityStamp != securityStamp)
             {
+                
                 context.RejectPrincipal();
 
                 await context.HttpContext.SignOutAsync(
@@ -323,8 +324,21 @@ app.UseAuthorization();
 // 9. ROUTING
 // ==========================================
 
-app.MapGet("/", () =>
+app.MapGet("/", (HttpContext context) =>
 {
+    if (context.User.Identity?.IsAuthenticated == true)
+    {
+        if (context.User.IsInRole("Admin"))
+        {
+            return Results.Redirect("/Admin/Dashboard");
+        }
+
+        if (context.User.IsInRole("Customer"))
+        {
+            return Results.Redirect("/Home/Index");
+        }
+    }
+
     return Results.Redirect("/Home/Portal");
 }).AllowAnonymous();
 

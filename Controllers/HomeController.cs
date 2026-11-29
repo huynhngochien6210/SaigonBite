@@ -16,11 +16,11 @@ namespace SaigonBite.Controllers
 
         // System Portal
         [AllowAnonymous]
-        [HttpGet]
-        public IActionResult Portal()
-        {
-            return View();
-        }
+[HttpGet("/Home/Portal")]
+public IActionResult Portal()
+{
+    return View();
+}
 
         // Customer Home
         public IActionResult Index()
