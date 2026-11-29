@@ -175,58 +175,58 @@ builder.Services
 
         // Validate customer account on each request
 
-        options.Events.OnValidatePrincipal = async context =>
-        {
-            var principal = context.Principal;
+        //options.Events.OnValidatePrincipal = async context =>
+        //{
+        //    var principal = context.Principal;
 
-            if (principal == null)
-                return;
+        //    if (principal == null)
+        //        return;
 
-            if (!principal.IsInRole("Customer"))
-                return;
+        //    if (!principal.IsInRole("Customer"))
+        //        return;
 
-            var userIdValue = principal.FindFirstValue(
-                ClaimTypes.NameIdentifier);
+        //    var userIdValue = principal.FindFirstValue(
+        //        ClaimTypes.NameIdentifier);
 
-            var securityStamp = principal.FindFirstValue(
-                AuthClaimTypes.SecurityStamp);
+        //    var securityStamp = principal.FindFirstValue(
+        //        AuthClaimTypes.SecurityStamp);
 
-            if (!int.TryParse(userIdValue, out int userId) ||
-                userId <= 0 ||
-                string.IsNullOrWhiteSpace(securityStamp))
-            {
-                context.RejectPrincipal();
+        //    if (!int.TryParse(userIdValue, out int userId) ||
+        //        userId <= 0 ||
+        //        string.IsNullOrWhiteSpace(securityStamp))
+        //    {
+        //        context.RejectPrincipal();
 
-                await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme);
+        //        await context.HttpContext.SignOutAsync(
+        //            CookieAuthenticationDefaults.AuthenticationScheme);
 
-                context.HttpContext.Session.Clear();
+        //        context.HttpContext.Session.Clear();
 
-                return;
-            }
+        //        return;
+        //    }
 
-            var db = context.HttpContext.RequestServices
-                .GetRequiredService<ApplicationDbContext>();
+        //    var db = context.HttpContext.RequestServices
+        //        .GetRequiredService<ApplicationDbContext>();
 
-            var user = await db.UserAccounts
-                .AsNoTracking()
-                .FirstOrDefaultAsync(u =>
-                    u.UserId == userId);
+        //    var user = await db.UserAccounts
+        //        .AsNoTracking()
+        //        .FirstOrDefaultAsync(u =>
+        //            u.UserId == userId);
 
-            if (user == null ||
-                user.Role != UserRole.Customer ||
-                !user.IsActive ||
-                !user.IsVerified ||
-                user.SecurityStamp != securityStamp)
-            {
-                context.RejectPrincipal();
+        //    if (user == null ||
+        //        user.Role != UserRole.Customer ||
+        //        !user.IsActive ||
+        //        !user.IsVerified ||
+        //        user.SecurityStamp != securityStamp)
+        //    {
+        //        context.RejectPrincipal();
 
-                await context.HttpContext.SignOutAsync(
-                    CookieAuthenticationDefaults.AuthenticationScheme);
+        //        await context.HttpContext.SignOutAsync(
+        //            CookieAuthenticationDefaults.AuthenticationScheme);
 
-                context.HttpContext.Session.Clear();
-            }
-        };
+        //        context.HttpContext.Session.Clear();
+        //    }
+        //};
     });
 
 // ==========================================
