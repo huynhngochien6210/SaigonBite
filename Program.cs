@@ -87,16 +87,25 @@ builder.Services.AddMemoryCache();
 
 builder.Services.AddHttpContextAccessor();
 
-var keysPath = Path.Combine(
-    builder.Environment.ContentRootPath,
-    "App_Data",
-    "DataProtectionKeys");
+if (isRender)
+{
+    builder.Services.AddDataProtection()
+        .PersistKeysToDbContext<ApplicationDbContext>()
+        .SetApplicationName("SaigonBite.Render");
+}
+else
+{
+    var keysPath = Path.Combine(
+        builder.Environment.ContentRootPath,
+        "App_Data",
+        "DataProtectionKeys");
 
-Directory.CreateDirectory(keysPath);
+    Directory.CreateDirectory(keysPath);
 
-builder.Services.AddDataProtection()
-    .PersistKeysToFileSystem(new DirectoryInfo(keysPath))
-    .SetApplicationName("SaigonBite");
+    builder.Services.AddDataProtection()
+        .PersistKeysToFileSystem(new DirectoryInfo(keysPath))
+        .SetApplicationName("SaigonBite");
+}
 
 builder.Services.AddScoped<DemoSmsInbox>();
 

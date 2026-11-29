@@ -1,11 +1,11 @@
 ﻿using Microsoft.EntityFrameworkCore;
 using SaigonBite.Models;
 using SaigonBite.Enums;
+using Microsoft.AspNetCore.DataProtection.EntityFrameworkCore;
 
 namespace SaigonBite.Data
 {
-    public class ApplicationDbContext : DbContext
-    {
+public class ApplicationDbContext : DbContext, IDataProtectionKeyContext    {
         public ApplicationDbContext(
             DbContextOptions<ApplicationDbContext> options)
             : base(options)
@@ -32,6 +32,7 @@ namespace SaigonBite.Data
         public DbSet<VerificationCode> VerificationCodes { get; set; }
 
         public DbSet<PasswordReset> PasswordResets { get; set; }
+        public DbSet<DataProtectionKey> DataProtectionKeys { get; set; } = null!;
         //uca
         
         public DbSet<Brand> Brands { get; set; }
