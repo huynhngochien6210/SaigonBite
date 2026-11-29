@@ -360,6 +360,10 @@ namespace SaigonBite.Migrations
                         .HasMaxLength(255)
                         .HasColumnType("nvarchar(255)");
 
+                    b.Property<string>("TwilioVerificationSid")
+                        .HasMaxLength(34)
+                        .HasColumnType("nvarchar(34)");
+
                     b.Property<int>("UserId")
                         .HasColumnType("int");
 
@@ -480,6 +484,10 @@ namespace SaigonBite.Migrations
                         .HasMaxLength(30)
                         .HasColumnType("nvarchar(30)")
                         .HasDefaultValue("Registration");
+
+                    b.Property<string>("TwilioVerificationSid")
+                        .HasMaxLength(34)
+                        .HasColumnType("nvarchar(34)");
 
                     b.Property<int>("UserId")
                         .HasColumnType("int");

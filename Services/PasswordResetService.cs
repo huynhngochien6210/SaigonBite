@@ -24,6 +24,8 @@ public class PasswordResetService : IPasswordResetService
 
     private readonly IOtpDeliveryService _otpDelivery;
 
+    private readonly ITwilioVerifyService _twilioVerify;
+    private readonly SmsOtpGuard _smsOtpGuard;
     private readonly byte[] _secretKey;
 
     private const int ExpirationMinutes = 5;
@@ -37,29 +39,35 @@ public class PasswordResetService : IPasswordResetService
     // 1. DEPENDENCY INJECTION
     // ==========================================
 
-    public PasswordResetService(
-        ApplicationDbContext context,
-        IPasswordHasher<UserAccount> passwordHasher,
-        IConfiguration configuration,
-        IOtpDeliveryService otpDelivery)
+    
+public PasswordResetService(
+    ApplicationDbContext context,
+    IPasswordHasher<UserAccount> passwordHasher,
+    IConfiguration configuration,
+    IOtpDeliveryService otpDelivery,
+    ITwilioVerifyService twilioVerify,
+    SmsOtpGuard smsOtpGuard)
+{
+    _context = context;
+    _passwordHasher = passwordHasher;
+    _otpDelivery = otpDelivery;
+    _twilioVerify = twilioVerify;
+    _smsOtpGuard = smsOtpGuard;
+
+    string secretKey =
+        configuration["Otp:SecretKey"]
+        ?? throw new InvalidOperationException(
+            "OTP secret key is not configured.");
+
+    _secretKey = Convert.FromBase64String(secretKey);
+
+    if (_secretKey.Length < 32)
     {
-        _context = context;
-        _passwordHasher = passwordHasher;
-        _otpDelivery = otpDelivery;
-
-        string secretKey =
-            configuration["Otp:SecretKey"]
-            ?? throw new InvalidOperationException(
-                "OTP secret key is not configured.");
-
-        _secretKey = Convert.FromBase64String(secretKey);
-
-        if (_secretKey.Length < 32)
-        {
-            throw new InvalidOperationException(
-                "OTP secret key must contain at least 32 bytes.");
-        }
+        throw new InvalidOperationException(
+            "OTP secret key must contain at least 32 bytes.");
     }
+}
+
 
 
     // ==========================================
@@ -127,26 +135,62 @@ public class PasswordResetService : IPasswordResetService
     // 3. GENERATE PASSWORD RESET OTP
     // ==========================================
 
-    public async Task<(bool Success, string Message)>
-        SendCodeAsync(int userId)
+    
+public async Task<(bool Success, string Message)>
+    SendCodeAsync(int userId)
+{
+    int resetId;
+    string destination;
+    string otp;
+    bool isLocal;
+    string securityStamp;
+
+    await using (var transaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable))
     {
-        if (!_otpDelivery.IsAvailable)
-        {
-            return (
-                false,
-                "OTP delivery is not configured."
-            );
-        }
-
-        await using var transaction =
-            await _context.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
-
         var user = await FindEligibleUserAsync(userId);
 
         if (user == null)
         {
             return (false, "Invalid reset request.");
+        }
+
+        isLocal =
+            user.AccountType == AccountType.LocalCustomer;
+
+        securityStamp = user.SecurityStamp;
+
+        if (isLocal)
+        {
+            if (!_twilioVerify.IsAvailable)
+            {
+                return (false,
+                    "SMS verification is not configured.");
+            }
+
+            if (!await _smsOtpGuard.CanSendAsync(
+                userId, "PasswordReset"))
+            {
+                return (false,
+                    "Please wait before requesting another verification.");
+            }
+        }
+        else if (
+            user.AccountType != AccountType.ForeignTourist ||
+            !_otpDelivery.IsAvailable)
+        {
+            return (false,
+                "Email verification is unavailable.");
+        }
+
+        destination = isLocal
+            ? user.LocalCustomer?.PhoneNumber ?? ""
+            : user.ForeignTourist?.Email ?? "";
+
+        if (string.IsNullOrWhiteSpace(destination))
+        {
+            return (false, "Invalid OTP destination.");
         }
 
         DateTime now = DateTime.UtcNow;
@@ -157,18 +201,14 @@ public class PasswordResetService : IPasswordResetService
             .ThenByDescending(r => r.ResetId)
             .FirstOrDefaultAsync();
 
-        // Resend cooldown
         if (latestReset != null &&
             now < latestReset.CreatedAt.AddSeconds(
                 ResendSeconds))
         {
-            return (
-                false,
-                "Please wait 60 seconds before requesting another code."
-            );
+            return (false,
+                "Please wait 60 seconds before requesting another code.");
         }
 
-        // Limit requests per hour
         int recentRequests =
             await _context.PasswordResets.CountAsync(r =>
                 r.UserId == userId &&
@@ -176,13 +216,10 @@ public class PasswordResetService : IPasswordResetService
 
         if (recentRequests >= MaxRequestsPerHour)
         {
-            return (
-                false,
-                "Too many password reset requests. Please try again later."
-            );
+            return (false,
+                "Too many password reset requests. Please try again later.");
         }
 
-        // Invalidate previous requests
         var previousResets = await _context.PasswordResets
             .Where(r =>
                 r.UserId == userId &&
@@ -194,80 +231,178 @@ public class PasswordResetService : IPasswordResetService
             previous.IsUsed = true;
         }
 
-        // Generate secure six-digit OTP
-        string otp = RandomNumberGenerator
-            .GetInt32(0, 1000000)
-            .ToString("D6");
+        otp = isLocal
+            ? string.Empty
+            : RandomNumberGenerator
+                .GetInt32(0, 1000000)
+                .ToString("D6");
 
         var reset = new PasswordReset
         {
             UserId = userId,
-            CodeHash = string.Empty,
+            CodeHash = isLocal
+                ? "TWILIO_PENDING"
+                : "EMAIL_PENDING",
+
+            TwilioVerificationSid = null,
             CreatedAt = now,
             ExpiresAt = now.AddMinutes(ExpirationMinutes),
-            IsUsed = false,
+
+            IsUsed = true,
             FailedAttempts = 0
         };
 
         _context.PasswordResets.Add(reset);
 
-        // Generate ResetId inside the transaction
         await _context.SaveChangesAsync();
 
-        reset.CodeHash = HashOtp(
-            userId,
-            reset.ResetId,
-            otp);
+        resetId = reset.ResetId;
 
-        await _context.SaveChangesAsync();
+        if (!isLocal)
+        {
+            reset.CodeHash = HashOtp(
+                userId,
+                resetId,
+                otp);
+
+            await _context.SaveChangesAsync();
+        }
 
         await transaction.CommitAsync();
-
-        // Development simulation only
-        string destination =
-            user.AccountType == AccountType.LocalCustomer
-                ? user.LocalCustomer?.PhoneNumber ?? ""
-                : user.ForeignTourist?.Email ?? "";
-
-        await _otpDelivery.SendAsync(
-            userId,
-            destination,
-            "PasswordReset",
-            otp);
-
-        return (
-            true,
-            "Verification code generated successfully."
-        );
     }
+
+    string? twilioSid = null;
+
+    try
+    {
+        if (isLocal)
+        {
+            twilioSid =
+                await _twilioVerify.SendCodeAsync(
+                    destination);
+        }
+        else
+        {
+            await _otpDelivery.SendAsync(
+                userId,
+                destination,
+                "PasswordReset",
+                otp);
+        }
+    }
+    catch (Exception)
+    {
+        return (false,
+            "Unable to send verification code. Please try again later.");
+    }
+
+    _context.ChangeTracker.Clear();
+
+    await using var finalizeTransaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+    var currentUser =
+        await FindEligibleUserAsync(userId);
+
+    var currentReset = await _context.PasswordResets
+        .Where(r => r.UserId == userId)
+        .OrderByDescending(r => r.CreatedAt)
+        .ThenByDescending(r => r.ResetId)
+        .FirstOrDefaultAsync();
+
+    if (currentUser == null ||
+        currentUser.SecurityStamp != securityStamp ||
+        currentUser.AccountType !=
+            (isLocal
+                ? AccountType.LocalCustomer
+                : AccountType.ForeignTourist) ||
+        currentReset == null ||
+        currentReset.ResetId != resetId ||
+        currentReset.ExpiresAt <= DateTime.UtcNow)
+    {
+        return (false,
+            "Password reset request is no longer valid.");
+    }
+
+    string currentDestination = isLocal
+        ? currentUser.LocalCustomer?.PhoneNumber ?? ""
+        : currentUser.ForeignTourist?.Email ?? "";
+
+    if (currentDestination != destination)
+    {
+        return (false,
+            "Verification destination has changed.");
+    }
+
+    if (isLocal)
+    {
+        if (string.IsNullOrWhiteSpace(twilioSid))
+        {
+            return (false,
+                "Invalid SMS verification request.");
+        }
+
+        bool usedForOtherPurpose =
+            await _context.VerificationCodes.AnyAsync(v =>
+                v.TwilioVerificationSid == twilioSid)
+            ||
+            await _context.PasswordResets.AnyAsync(r =>
+                r.TwilioVerificationSid == twilioSid &&
+                r.UserId != userId);
+
+        if (usedForOtherPurpose)
+        {
+            return (false,
+                "Please wait before requesting another verification.");
+        }
+
+        currentReset.TwilioVerificationSid = twilioSid;
+        currentReset.CodeHash = "TWILIO";
+    }
+
+    currentReset.IsUsed = false;
+
+    await _context.SaveChangesAsync();
+    await finalizeTransaction.CommitAsync();
+
+    return (true,
+        "Verification code sent successfully.");
+}
+
 
 
     // ==========================================
     // 4. VERIFY PASSWORD RESET OTP
     // ==========================================
 
-    public async Task<(bool Success, string Message, string? Token)>
-        VerifyCodeAsync(int userId, string code)
+    
+public async Task<(bool Success, string Message, string? Token)>
+    VerifyCodeAsync(int userId, string code)
+{
+    if (string.IsNullOrEmpty(code) ||
+        !Regex.IsMatch(code, @"\A[0-9]{6}\z"))
     {
-        if (string.IsNullOrEmpty(code) ||
-            !Regex.IsMatch(code, @"\A[0-9]{6}\z"))
-        {
-            return (
-                false,
-                "Please enter a valid 6-digit code.",
-                null
-            );
-        }
+        return (false,
+            "Please enter a valid 6-digit code.", null);
+    }
 
-        await using var transaction =
-            await _context.Database.BeginTransactionAsync(
-                IsolationLevel.Serializable);
+    int resetId;
+    int attempt;
+    string sid;
+    string phone;
+    string securityStamp;
 
+    await using (var transaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable))
+    {
         var user = await FindEligibleUserAsync(userId);
 
         if (user == null)
         {
-            return (false, "Invalid reset request.", null);
+            return (false,
+                "Invalid reset request.", null);
         }
 
         var reset = await _context.PasswordResets
@@ -278,95 +413,202 @@ public class PasswordResetService : IPasswordResetService
 
         if (reset == null)
         {
-            return (
-                false,
-                "Verification code was not found.",
-                null
-            );
+            return (false,
+                "Verification code was not found.", null);
         }
 
         if (reset.FailedAttempts >= MaxFailedAttempts)
         {
-            return (
-                false,
+            return (false,
                 "Too many failed attempts. Request a new code.",
-                null
-            );
+                null);
         }
 
         if (reset.IsUsed || reset.VerifiedAt.HasValue)
         {
-            return (
-                false,
-                "Verification code is no longer valid.",
-                null
-            );
+            return (false,
+                "Verification code is no longer valid.", null);
         }
 
         DateTime now = DateTime.UtcNow;
 
         if (reset.ExpiresAt <= now)
         {
-            return (
-                false,
-                "Verification code has expired.",
-                null
-            );
+            return (false,
+                "Verification code has expired.", null);
         }
 
-        string inputHash = HashOtp(
-            userId,
-            reset.ResetId,
-            code);
+        bool isLocal =
+            user.AccountType == AccountType.LocalCustomer;
 
-        bool valid = SecureEquals(
-            inputHash,
-            reset.CodeHash);
-
-        if (!valid)
+        // Foreign Tourist: verify email OTP locally
+        if (!isLocal)
         {
-            reset.FailedAttempts++;
-
-            int remaining =
-                MaxFailedAttempts - reset.FailedAttempts;
-
-            if (remaining <= 0)
+            if (user.AccountType != AccountType.ForeignTourist ||
+                reset.TwilioVerificationSid != null)
             {
-                reset.IsUsed = true;
+                return (false,
+                    "Invalid verification request.", null);
             }
 
-            await _context.SaveChangesAsync();
+            string inputHash = HashOtp(
+                userId,
+                reset.ResetId,
+                code);
 
+            bool valid = SecureEquals(
+                inputHash,
+                reset.CodeHash);
+
+            if (!valid)
+            {
+                reset.FailedAttempts++;
+
+                int remaining =
+                    MaxFailedAttempts -
+                    reset.FailedAttempts;
+
+                if (remaining <= 0)
+                {
+                    reset.IsUsed = true;
+                }
+
+                await _context.SaveChangesAsync();
+                await transaction.CommitAsync();
+
+                return (false,
+                    $"Incorrect verification code. Remaining attempts: {remaining}.",
+                    null);
+            }
+
+            string emailToken = Convert.ToHexString(
+                RandomNumberGenerator.GetBytes(32));
+
+            reset.VerifiedAt = now;
+            reset.TokenHash = HashToken(emailToken);
+
+            reset.TokenExpiresAt =
+                now.AddMinutes(TokenExpirationMinutes);
+
+            await _context.SaveChangesAsync();
             await transaction.CommitAsync();
 
-            return (
-                false,
-                $"Incorrect verification code. Remaining attempts: {remaining}.",
-                null
-            );
+            return (true,
+                "Verification successful.",
+                emailToken);
         }
 
-        // Generate secure 256-bit reset token
-        string token = Convert.ToHexString(
-            RandomNumberGenerator.GetBytes(32));
+        // Local Customer: verify SMS using Twilio
+        sid = reset.TwilioVerificationSid ?? "";
 
-        reset.VerifiedAt = now;
+        phone = user.LocalCustomer?.PhoneNumber ?? "";
 
-        reset.TokenHash = HashToken(token);
+        if (!_twilioVerify.IsAvailable ||
+            string.IsNullOrWhiteSpace(sid) ||
+            string.IsNullOrWhiteSpace(phone) ||
+            reset.CodeHash != "TWILIO")
+        {
+            return (false,
+                "Please request a new SMS verification code.",
+                null);
+        }
 
-        reset.TokenExpiresAt =
-            now.AddMinutes(TokenExpirationMinutes);
+        resetId = reset.ResetId;
+        securityStamp = user.SecurityStamp;
+
+        reset.FailedAttempts++;
+        attempt = reset.FailedAttempts;
 
         await _context.SaveChangesAsync();
-
         await transaction.CommitAsync();
-
-        return (
-            true,
-            "Verification successful.",
-            token
-        );
     }
+
+    bool isValid;
+
+    try
+    {
+        isValid = await _twilioVerify.VerifyCodeAsync(
+            phone,
+            sid,
+            code);
+    }
+    catch (Exception)
+    {
+        return (false,
+            "SMS verification is temporarily unavailable.",
+            null);
+    }
+
+    _context.ChangeTracker.Clear();
+
+    await using var finalizeTransaction =
+        await _context.Database.BeginTransactionAsync(
+            IsolationLevel.Serializable);
+
+    var currentUser =
+        await FindEligibleUserAsync(userId);
+
+    var currentReset = await _context.PasswordResets
+        .Where(r => r.UserId == userId)
+        .OrderByDescending(r => r.CreatedAt)
+        .ThenByDescending(r => r.ResetId)
+        .FirstOrDefaultAsync();
+
+    if (currentUser == null ||
+        currentUser.AccountType != AccountType.LocalCustomer ||
+        currentUser.SecurityStamp != securityStamp ||
+        currentUser.LocalCustomer?.PhoneNumber != phone ||
+        currentReset == null ||
+        currentReset.ResetId != resetId ||
+        currentReset.TwilioVerificationSid != sid ||
+        currentReset.IsUsed ||
+        currentReset.VerifiedAt.HasValue ||
+        currentReset.FailedAttempts != attempt ||
+        currentReset.ExpiresAt <= DateTime.UtcNow)
+    {
+        return (false,
+            "Password reset request is no longer valid.",
+            null);
+    }
+
+    if (!isValid)
+    {
+        int remaining =
+            MaxFailedAttempts -
+            currentReset.FailedAttempts;
+
+        if (remaining <= 0)
+        {
+            currentReset.IsUsed = true;
+        }
+
+        await _context.SaveChangesAsync();
+        await finalizeTransaction.CommitAsync();
+
+        return (false,
+            $"Incorrect or expired code. Remaining attempts: {remaining}.",
+            null);
+    }
+
+    DateTime verifiedAt = DateTime.UtcNow;
+
+    string token = Convert.ToHexString(
+        RandomNumberGenerator.GetBytes(32));
+
+    currentReset.VerifiedAt = verifiedAt;
+    currentReset.TokenHash = HashToken(token);
+
+    currentReset.TokenExpiresAt =
+        verifiedAt.AddMinutes(TokenExpirationMinutes);
+
+    await _context.SaveChangesAsync();
+    await finalizeTransaction.CommitAsync();
+
+    return (true,
+        "Verification successful.",
+        token);
+}
+
 
 
     // ==========================================

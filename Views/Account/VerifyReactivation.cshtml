@@ -19,13 +19,16 @@
     </div>
 
     @if (TempData["ReactivationMessage"] != null)
-    {
-        <div class="alert alert-success" role="status">
+{
+    bool sent = TempData["ReactivationSent"] is true;
 
-            @TempData["ReactivationMessage"]
+    <div class="alert @(sent ? "alert-success" : "alert-danger")"
+         role="alert">
 
-        </div>
-    }
+        @TempData["ReactivationMessage"]
+
+    </div>
+}
 
     @if (TempData["ReactivationError"] != null)
     {
@@ -121,5 +124,5 @@
         </button>
 
     </form>
-
+    @await Html.PartialAsync("_SimulatedSms")
 </div>

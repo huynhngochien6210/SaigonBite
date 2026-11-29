@@ -1,0 +1,95 @@
+.sms-phone[hidden] {
+    display: none !important;
+}
+
+.sms-phone {
+    width: 100%;
+    max-width: 290px;
+    margin: 25px auto 0;
+    padding: 16px;
+
+    background: #202020;
+    border: 5px solid #383838;
+    border-radius: 32px;
+
+    color: #ffffff;
+    text-align: left;
+
+    box-shadow: 0 10px 25px rgba(0, 0, 0, 0.15);
+}
+
+.sms-notch {
+    width: 75px;
+    height: 8px;
+    margin: 0 auto 20px;
+    background: #555555;
+    border-radius: 20px;
+}
+
+.sms-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+
+    padding-bottom: 14px;
+    border-bottom: 1px solid #444444;
+
+    font-size: 18px;
+    font-weight: bold;
+}
+
+.sms-demo-badge {
+    background: #454545;
+    color: #ffffff;
+
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 10px;
+}
+
+.sms-screen {
+    min-height: 170px;
+    padding: 20px 0;
+}
+
+.sms-sender {
+    font-size: 12px;
+    color: #bbbbbb;
+    margin-bottom: 10px;
+}
+
+.sms-bubble {
+    padding: 16px;
+    background: #383838;
+    border-radius: 15px;
+}
+
+.sms-bubble p {
+    font-size: 13px;
+    line-height: 1.5;
+    margin: 0;
+    color: #eeeeee;
+}
+
+#simulatedSmsCode {
+    display: block;
+    margin: 12px 0;
+
+    font-size: 30px;
+    letter-spacing: 5px;
+    color: #ffffff;
+}
+
+.sms-footer {
+    text-align: center;
+    font-size: 11px;
+    color: #bbbbbb;
+}
+
+.sms-home-bar {
+    width: 90px;
+    height: 5px;
+    background: #777777;
+    border-radius: 20px;
+    margin: 16px auto 0;
+}

@@ -1,29 +1,28 @@
-﻿using Microsoft.EntityFrameworkCore.Migrations;
+﻿
+using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
 namespace SaigonBite.Migrations
 {
-    /// <inheritdoc />
     public partial class AddOrderDistanceKm : Migration
     {
-        /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<decimal>(
-                name: "DistanceKm",
-                table: "Orders",
-                type: "decimal(18,2)",
-                nullable: false,
-                defaultValue: 0m);
+            migrationBuilder.Sql(@"
+                IF COL_LENGTH('dbo.Orders', 'DistanceKm') IS NULL
+                BEGIN
+                    ALTER TABLE [dbo].[Orders]
+                    ADD [DistanceKm] decimal(18,2)
+                    NOT NULL DEFAULT 0;
+                END
+            ");
         }
 
-        /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropColumn(
-                name: "DistanceKm",
-                table: "Orders");
+            throw new System.NotSupportedException(
+                "Automatic rollback is disabled to preserve existing DistanceKm data.");
         }
     }
 }

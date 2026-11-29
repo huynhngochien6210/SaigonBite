@@ -20,6 +20,9 @@
     <link rel="stylesheet" href="/css/auth.css">
     <link rel="stylesheet" href="/css/register.css">
     <link rel="stylesheet" href="/css/verification.css">
+    <link rel="stylesheet"
+      href="~/css/simulated-sms.css"
+      asp-append-version="true" />
     <link rel="stylesheet" href="/css/forgot-password.css">
     <link rel="stylesheet"
       href="~/css/typography.css"
@@ -86,7 +89,8 @@
     <script src="~/js/language.js" asp-append-version="true"></script>
 
     <script src="~/js/auth.js" asp-append-version="true"></script>
-
+    <script src="~/js/simulated-sms.js"
+        asp-append-version="true"></script>
     @await RenderSectionAsync("Scripts", required: false)
 
 </body>
