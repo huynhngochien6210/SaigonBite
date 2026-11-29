@@ -1,0 +1,55 @@
+@{
+    Layout = "_AuthLayout";
+    ViewData["Title"] = "Enable SMS Demo";
+}
+
+<div class="auth-card">
+
+    <div class="auth-heading">
+        <h1>SMS Demo Mode</h1>
+
+        <p>
+            Enter the demo access key to enable
+            the simulated SMS inbox.
+        </p>
+    </div>
+
+    @if (ViewData["Error"] != null)
+    {
+        <div class="alert alert-danger">
+            @ViewData["Error"]
+        </div>
+    }
+
+    <form method="post"
+          action="/DemoSms/Enable">
+
+        @Html.AntiForgeryToken()
+
+        <div class="form-group">
+
+            <label for="accessKey">
+                Demo Access Key
+            </label>
+
+            <input type="password"
+                   id="accessKey"
+                   name="accessKey"
+                   class="form-control auth-input"
+                   autocomplete="off"
+                   required />
+
+        </div>
+
+        <button type="submit"
+                class="auth-button">
+            Enable Demo Mode
+        </button>
+
+    </form>
+
+    <p class="text-center mt-3">
+        For testing purposes only.
+    </p>
+
+</div>
