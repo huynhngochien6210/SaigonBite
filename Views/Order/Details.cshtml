@@ -320,7 +320,7 @@
 
         </div>
 
-        @if (User.IsInRole("Admin")
+        @if ((User.IsInRole("Admin") || User.IsInRole("Customer"))
     && Model.Status != SaigonBite.Models.OrderStatus.Delivered
     && Model.Status != SaigonBite.Models.OrderStatus.Cancelled
     && Model.Status != SaigonBite.Models.OrderStatus.Failed)

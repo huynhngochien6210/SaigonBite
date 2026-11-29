@@ -620,38 +620,53 @@ namespace SaigonBite.Controllers
         }
 
         // ==========================================
-        // 16. UPDATE ORDER STATUS
-        // ==========================================
+// 16. UPDATE ORDER STATUS
+// ==========================================
 
-        [Authorize(Roles = "Admin")]
-        [HttpPost]
-        [ValidateAntiForgeryToken]
-        public async Task<IActionResult> UpdateStatus(
-            int id,
-            OrderStatus status)
-        {
-            if (!ModelState.IsValid ||
-                !Enum.IsDefined(typeof(OrderStatus), status))
-            {
-                return BadRequest(
-                    "Invalid order status.");
-            }
+[Authorize(Roles = "Admin,Customer")]
+[HttpPost]
+[ValidateAntiForgeryToken]
+public async Task<IActionResult> UpdateStatus(
+    int id,
+    OrderStatus status)
+{
+    // Check order ownership
+    if (!User.IsInRole("Admin") &&
+        !await CanAccessOrderAsync(id))
+    {
+        return NotFound();
+    }
 
-            try
-            {
-                await _orderService.UpdateOrderStatusAsync(
-                    id,
-                    status);
+    // Validate order status
+    if (!ModelState.IsValid ||
+        !Enum.IsDefined(typeof(OrderStatus), status))
+    {
+        return BadRequest("Invalid order status.");
+    }
 
-                return RedirectToAction(
-                    nameof(Details),
-                    new { id = id });
-            }
-            catch (InvalidOperationException ex)
-            {
-                return BadRequest(ex.Message);
-            }
-        }
+    // Check order existence
+    var order = await _orderService.GetOrderAsync(id);
+
+    if (order == null)
+    {
+        return NotFound();
+    }
+
+    try
+    {
+        await _orderService.UpdateOrderStatusAsync(
+            id,
+            status);
+
+        return RedirectToAction(
+            nameof(Details),
+            new { id = id });
+    }
+    catch (InvalidOperationException ex)
+    {
+        return BadRequest(ex.Message);
+    }
+}
 
         // ==========================================
         // 17. CANCEL ORDER
