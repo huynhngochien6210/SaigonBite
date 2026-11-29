@@ -1,5 +1,7 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Authentication.Cookies;
@@ -12,13 +14,26 @@ using SaigonBite.Enums;
 using SaigonBite.Security;
 
 var builder = WebApplication.CreateBuilder(args);
-
+var isRender =
+    builder.Configuration["RENDER"] == "true";
 // ==========================================
 // 1. MVC
 // ==========================================
 
 builder.Services.AddControllersWithViews();
+if (isRender)
+{
+    builder.Services.Configure<ForwardedHeadersOptions>(options =>
+    {
+        options.ForwardedHeaders =
+            ForwardedHeaders.XForwardedProto;
 
+        options.ForwardLimit = 1;
+
+        options.KnownNetworks.Clear();
+        options.KnownProxies.Clear();
+    });
+}
 // ==========================================
 // 2. DATABASE
 // ==========================================
@@ -72,7 +87,16 @@ builder.Services.AddMemoryCache();
 
 builder.Services.AddHttpContextAccessor();
 
-builder.Services.AddDataProtection();
+var keysPath = Path.Combine(
+    builder.Environment.ContentRootPath,
+    "App_Data",
+    "DataProtectionKeys");
+
+Directory.CreateDirectory(keysPath);
+
+builder.Services.AddDataProtection()
+    .PersistKeysToFileSystem(new DirectoryInfo(keysPath))
+    .SetApplicationName("SaigonBite");
 
 builder.Services.AddScoped<DemoSmsInbox>();
 
@@ -253,6 +277,15 @@ if (app.Environment.IsDevelopment() &&
 // 8. HTTP REQUEST PIPELINE
 // ==========================================
 
+// ==========================================
+// 8. HTTP REQUEST PIPELINE
+// ==========================================
+
+if (isRender)
+{
+    app.UseForwardedHeaders();
+}
+
 if (!app.Environment.IsDevelopment())
 {
     app.UseExceptionHandler("/Home/Error");
@@ -260,7 +293,10 @@ if (!app.Environment.IsDevelopment())
     app.UseHsts();
 }
 
-app.UseHttpsRedirection();
+if (!isRender)
+{
+    app.UseHttpsRedirection();
+}
 
 app.UseStaticFiles();
 

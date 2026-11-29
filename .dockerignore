@@ -15,3 +15,5 @@
 **/web.config
 Fix_Reactivation.txt
 SMS_Deployment_Source.txt
+**/App_Data/
+**/DataProtectionKeys/
